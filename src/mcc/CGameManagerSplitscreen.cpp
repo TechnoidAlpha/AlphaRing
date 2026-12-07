@@ -226,6 +226,23 @@ bool CGameManager::get_key_state(CGameManager *self, DWORD index, input_data_t *
         if (MCC::Splitscreen::JoinPressHeld(p_device->input_user, p_device->state.Gamepad) ||
             MCC::Spawn::HandlePlayerInput(index, p_device->state.Gamepad))
             memset(&p_device->state.Gamepad, 0, sizeof(p_device->state.Gamepad));
+
+        // Halo CE and Halo 2 switch Classic/Anniversary only on player 1's Back. Give player 1 Back while any other
+        // player holds it, so anyone can switch. Each other player's buttons are the ones this hook read for them on
+        // the previous call (already cleared while their spawn menu or join press has the pad): no extra polling.
+        if (index == 0) {
+            auto gg = GameGlobal();
+            if (gg && (gg->current_game == CGameGlobal::Halo1 || gg->current_game == CGameGlobal::Halo2)) {
+                for (DWORD other = 1; other < (DWORD)p_profile->player_count && other < 4; ++other) {
+                    CInputDevice* other_device = get_controller(other);
+                    if (other_device && other_device != p_device &&
+                        (other_device->state.Gamepad.wButtons & XINPUT_GAMEPAD_BACK)) {
+                        p_device->state.Gamepad.wButtons |= XINPUT_GAMEPAD_BACK;
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     result = p_device
