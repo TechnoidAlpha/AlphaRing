@@ -181,6 +181,26 @@ void CGameManager::apply_profiles() {
 // Only the latest pending batch fires, and only while a match is still on.
 static std::atomic<unsigned> s_deferred_generation{0};
 
+// The deferred settings reload makes the engine run its match setup again, and
+// that setup used to send a new deferred reload: a loop, one reload every ~10 s
+// for the whole mission (762 match setups in a 65-minute Halo 2 session), each
+// run from this side thread in the middle of play. Setups that arrive while or
+// just after our own reload runs are its echo and send nothing new.
+static std::atomic<long long> s_reload_started_ms{0};
+static thread_local bool t_in_deferred_reload = false;
+
+static long long now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static bool IsEchoOfOurReload() {
+    if (t_in_deferred_reload)
+        return true;
+    auto started = s_reload_started_ms.load();
+    return started && now_ms() - started < 1000;
+}
+
 static void send_after_match_start(DWORD delay_ms, bool teams, bool reload) {
     unsigned generation = ++s_deferred_generation;
     MATCH_LOG("deferred {} ms (#{}): teams={} load_setting={}", delay_ms, generation, teams, reload);
@@ -203,7 +223,10 @@ static void send_after_match_start(DWORD delay_ms, bool teams, bool reload) {
         auto* e = GameEngine();
         if (reload && e) {
             MATCH_LOG("load_setting (deferred #{})", generation);
+            s_reload_started_ms = now_ms();
+            t_in_deferred_reload = true;
             e->load_setting();
+            t_in_deferred_reload = false;
         }
     }).detach();
 }
@@ -249,7 +272,11 @@ void *CGameManager::game_restart(CGameManager *self, int type, const char *reaso
               AlphaRing::MatchLog::Describe(_ReturnAddress()));
     log_match_settings("game_restart before");
     auto result = ppOriginal.game_restart(self, type, reason);
-    if (!ShouldThrottleApply()) {
+    if (IsEchoOfOurReload()) {
+        apply_profiles();
+        AlphaRing::MenuSettings::ApplyAll(true);
+        MATCH_LOG("game_restart: echo of our deferred reload, applied without a new reload");
+    } else if (!ShouldThrottleApply()) {
         apply_profiles();
         apply_menu_settings();
         log_match_settings("game_restart applied");
@@ -265,7 +292,11 @@ char __fastcall CGameManager::game_setup(CGameManager* self, void* a2) {
     log_match_settings("game_setup before");
     char result = ppOriginal.game_setup(self, a2);
     MATCH_LOG("game_setup original returned {}", (int)result);
-    if (!ShouldThrottleApply()) {
+    if (IsEchoOfOurReload()) {
+        apply_profiles();
+        AlphaRing::MenuSettings::ApplyAll(true);
+        MATCH_LOG("game_setup: echo of our deferred reload, applied without a new reload");
+    } else if (!ShouldThrottleApply()) {
         apply_profiles();
         apply_menu_settings();
         log_match_settings("game_setup applied");
